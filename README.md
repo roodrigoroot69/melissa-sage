@@ -1,8 +1,8 @@
 # melissa-sage 🌿
 
-[![PyPI version](https://img.shields.io/pypi/v/melissa-sage)](https://pypi.org/project/melissa-sage/)
-[![Python versions](https://img.shields.io/pypi/pyversions/melissa-sage)](https://pypi.org/project/melissa-sage/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![PyPI version](https://img.shields.io/pypi/v/melissa-sage?style=flat-square&logo=pypi&logoColor=white&label=pypi&color=blue)](https://pypi.org/project/melissa-sage/)
+[![Python versions](https://img.shields.io/pypi/pyversions/melissa-sage?style=flat-square&logo=python&logoColor=white&color=blue)](https://pypi.org/project/melissa-sage/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 
 AI contextual assistant with few-shot learning and context injection. Provider-agnostic. Framework-agnostic. Pure Python.
 
