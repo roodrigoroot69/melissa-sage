@@ -19,6 +19,11 @@ logger = logging.getLogger("melissa_sage")
 
 _ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 
+# Sentinel used to temporarily hide $${ sequences from the env-var regex.
+# Two NUL bytes around a long unique string — NUL is invalid in YAML 1.2
+# and does not appear in any realistic config text.
+_ESCAPE_SENTINEL = "\x00MELISSA_SAGE_ESCAPED_DOLLAR_BRACE\x00"
+
 
 # -----------------------------------------------------------------------------
 # Environment variable resolution
@@ -28,11 +33,19 @@ _ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 def resolve_env_vars(value: str) -> str:
     """Replace every ${VAR_NAME} in `value` with os.environ[VAR_NAME].
 
+    Since 0.1.1, the sequence ``$${`` is an escape for a literal ``${``. This
+    lets Jinja templates that need to emit a literal dollar sign followed by a
+    Jinja expression (e.g. ``$${{ price }}``) coexist with the env-var resolver
+    without collision.
+
     Raises EnvironmentError with a clear hint when a referenced variable is
     not set.
     """
     if not isinstance(value, str):
         return value
+
+    # Step 1: hide every $${ behind a sentinel so the env-var regex can't see it.
+    escaped = value.replace("$${", _ESCAPE_SENTINEL)
 
     def _sub(match: re.Match) -> str:
         var_name = match.group(1)
@@ -43,7 +56,11 @@ def resolve_env_vars(value: str) -> str:
             )
         return os.environ[var_name]
 
-    return _ENV_VAR_RE.sub(_sub, value)
+    # Step 2: resolve remaining ${VAR} sequences.
+    resolved = _ENV_VAR_RE.sub(_sub, escaped)
+
+    # Step 3: restore the escaped sequences as literal "${".
+    return resolved.replace(_ESCAPE_SENTINEL, "${")
 
 
 def _resolve_env_vars_recursive(obj: Any) -> Any:
@@ -188,6 +205,7 @@ def load_template(
     Supported sources:
       - None -> lambda returning json.dumps(data)
       - callable -> returned as-is
+      - dict with a 'content' key -> inline Jinja2 template (since 0.1.1)
       - str starting with http:// or https:// -> fetched and compiled as Jinja2
       - str containing '{{' with no known extension -> inline Jinja2 string
       - str ending in .yaml/.yml -> YAML file with `content` key
@@ -199,9 +217,18 @@ def load_template(
     if callable(source):
         return source
 
+    # Inline dict form: {"content": "Hello {{ name }}"}
+    # Routed through the same _build_jinja_fn used by YAML/JSON file loading,
+    # so behavior is identical.
+    if isinstance(source, dict):
+        return _build_jinja_fn(source)
+
     if not isinstance(source, str):
         raise ValueError(
-            f"load_template: unsupported source type {type(source).__name__}."
+            f"load_template: unsupported source type {type(source).__name__}. "
+            "Supported forms: None, callable, dict with 'content' key, "
+            "string path (.yaml/.yml/.json), inline Jinja string containing '{{', "
+            "or http(s):// URL. See the README 'Section definition forms' section."
         )
 
     if source.startswith("http://") or source.startswith("https://"):

@@ -21,6 +21,18 @@ It is provider-agnostic (Anthropic, OpenAI, OpenRouter, self-hosted), framework-
 pip install melissa-sage[anthropic]
 ```
 
+Pick the install extra that matches your provider:
+
+| Provider    | Install command                       | Env var              |
+|-------------|---------------------------------------|----------------------|
+| Anthropic   | `pip install melissa-sage[anthropic]` | `ANTHROPIC_API_KEY`  |
+| OpenAI      | `pip install melissa-sage[openai]`    | `OPENAI_API_KEY`     |
+| OpenRouter  | `pip install melissa-sage[openai]`    | `OPENROUTER_API_KEY` |
+| Custom (Ollama/vLLM/LM Studio) | `pip install melissa-sage[openai]` | (optional) |
+| All providers | `pip install melissa-sage[all]`     | —                    |
+
+**Note**: OpenRouter and Custom both use the `[openai]` extra because they piggyback on the `openai` SDK underneath. See the [Provider cookbook](#provider-cookbook) below for full YAML examples per provider.
+
 ```python
 from melissa_sage import Melissa
 
@@ -59,9 +71,72 @@ sections:
       - employees
 ```
 
+## ⚠️ Config gotchas
+
+Three things you'll probably hit when writing your first `melissa_sage.yaml`. Reading this section will save you a debugging round.
+
+### 1. The top-level LLM block MUST be named exactly `assistant:`
+
+`Melissa.from_config()` looks for the literal key `assistant:`. Any other name (`provider:`, `llm:`, `config:`, etc.) is silently ignored, and `melissa-sage` falls back to an Anthropic default with no API key — producing a confusing authentication error at the first LLM call.
+
+**Since 0.1.1**, `from_config()` raises `ConfigError` immediately if `assistant:` is missing, so this is now a loud failure instead of a silent one:
+
+```python
+from melissa_sage import Melissa, ConfigError
+
+try:
+    melissa = Melissa.from_config("melissa_sage.yaml")
+except ConfigError as e:
+    print(e)  # names the missing key and shows an example
+```
+
+### 2. `${VAR}` env-var interpolation runs on the ENTIRE config tree
+
+`melissa-sage` walks every string value in your loaded config and substitutes `${VAR_NAME}` with `os.environ["VAR_NAME"]`. This is how `api_key: ${ANTHROPIC_API_KEY}` works — but it also means the substring `${{` inside a Jinja template (e.g. `${{ price }}`, intended as a literal `$` followed by a Jinja expression) collides with the env-var regex: the regex greedily matches `${...}` up to the first `}`, tries to resolve `{ price ` as a variable name, and crashes with `EnvironmentError: Environment variable '{ price ' not defined.`
+
+You have three clean ways to write a literal `${` in a template:
+
+1. **`$${{ price }}`** — since 0.1.1, a double dollar escapes to a literal `${`, and the rest is Jinja. Cleanest.
+2. **`{{ "$" }}{{ price }}`** — use a Jinja literal for the dollar sign, then the variable in a separate Jinja block. Works on any version.
+3. **`{{ price | money }}`** — if you just want currency formatting, use the built-in `money` filter, which emits `$1,234`. No escape needed.
+
+### 3. `template:` and `examples:` accept several forms, not just file paths
+
+Both fields auto-detect their source type. The next section enumerates every working form.
+
+## Section definition forms
+
+Every section in the `sections:` block can define its `template:` and `examples:` using any of these forms. `melissa-sage` auto-detects the type at load time.
+
+### `template:`
+
+| Value                                          | Behavior                          |
+|------------------------------------------------|-----------------------------------|
+| `"prompts/foo_template.yaml"`                  | Load `.yaml`/`.yml` file (reads `content:` key) |
+| `"prompts/foo_template.json"`                  | Load `.json` file (reads `content:` key) |
+| `"Hello {{ name }}"`                           | Inline Jinja string (detected by `{{`) |
+| `{content: "Hello {{ name }}"}`                | Inline dict (since 0.1.1)         |
+| `None` (or unset)                              | Fallback: render input dict as indented JSON |
+| `"https://example.com/tpl.yaml"`               | Fetch URL as YAML                 |
+
+### `examples:`
+
+| Value                                    | Behavior                          |
+|------------------------------------------|-----------------------------------|
+| `"prompts/foo_examples.yaml"`            | Load file (reads `examples:` key) |
+| `[{user: "hi", assistant: "hello"}]`     | Inline list                       |
+| `None` (or unset)                        | No few-shot examples              |
+| `"https://example.com/examples.json"`    | Fetch URL as JSON                 |
+
+The file-based forms are recommended for more than ~2 examples or templates longer than ~5 lines. Inline forms are fine for tiny configs where keeping everything in one file is nicer than managing a sidecar directory.
+
 ## Few-shot examples
 
-Few-shot examples teach the model the exact *format*, *tone*, and *structure* you want.
+Few-shot examples teach the model the exact *format*, *tone*, and *structure* you want. They are injected as alternating `user`/`assistant` conversation turns *before* the real user question, so the model has seen the format once before it has to produce one.
+
+### External file form
+
+Referenced from your main config as `examples: prompts/salarios_examples.yaml`. The file's **top-level key must be `examples:`**:
 
 ```yaml
 # prompts/salarios_examples.yaml
@@ -75,18 +150,34 @@ examples:
       Sofía earns a base monthly salary of **$15,800 MXN**.
 ```
 
-Examples are emitted as user/assistant conversation turns before the real question, so the model has seen the format before it has to produce one.
+### Inline form
+
+Good for 1-2 examples you don't want to split into a sidecar file:
+
+```yaml
+sections:
+  salarios:
+    label: Salarios
+    template: prompts/salarios_template.yaml
+    examples:
+      - user: "Explain this"
+        assistant: "A short explanation here."
+```
 
 ## Jinja2 templates
 
-Templates take cached data and render it as the context message sent to the model. Four custom filters are available:
+Templates take cached data and render it as the context message sent to the model. `melissa-sage` compiles them with Jinja2 and makes four custom filters available:
 
-| Filter    | Example        |
-|-----------|----------------|
-| `money`   | `$145,000`     |
-| `money2`  | `$145,000.00`  |
-| `pct`     | `5%`           |
-| `num`     | `145,000`      |
+| Filter    | Input    | Output         |
+|-----------|----------|----------------|
+| `money`   | `145000` | `$145,000`     |
+| `money2`  | `145000` | `$145,000.00`  |
+| `pct`     | `5`      | `5%`           |
+| `num`     | `145000` | `145,000`      |
+
+### External file form
+
+Referenced from your main config as `template: prompts/salarios_template.yaml`. The file's **top-level key must be `content:`**:
 
 ```yaml
 # prompts/salarios_template.yaml
@@ -98,23 +189,107 @@ content: |
   {% endfor %}
 ```
 
+### Inline forms
+
+Good for short templates. Both of these are equivalent:
+
+```yaml
+sections:
+  salarios:
+    label: Salarios
+    # (a) inline Jinja string — auto-detected by the presence of {{
+    template: "Total: {{ employees | length }} empleados"
+
+    # (b) inline dict with a `content` key (since 0.1.1) — same behavior
+    # template: {content: "Total: {{ employees | length }} empleados"}
+```
+
+Multi-line inline templates work too, thanks to YAML's `|` block scalar:
+
+```yaml
+sections:
+  salarios:
+    template: |
+      [Context — Salaries]
+      {% for e in employees %}
+      • {{ e.nombre }}: {{ e.salario | money }}
+      {% endfor %}
+```
+
 ## Providers
 
-| Provider     | YAML key       | Default model                  |
-|--------------|----------------|--------------------------------|
-| Anthropic    | `anthropic`    | `claude-sonnet-4-20250514`     |
-| OpenAI       | `openai`       | `gpt-4o`                       |
-| OpenRouter   | `openrouter`   | `anthropic/claude-sonnet-4`    |
-| Custom       | `custom`       | `llama3.2` (Ollama by default) |
+| Provider     | YAML key       | Default model                  | Extra        |
+|--------------|----------------|--------------------------------|--------------|
+| Anthropic    | `anthropic`    | `claude-sonnet-4-20250514`     | `[anthropic]`|
+| OpenAI       | `openai`       | `gpt-4o`                       | `[openai]`   |
+| OpenRouter   | `openrouter`   | `anthropic/claude-sonnet-4`    | `[openai]`   |
+| Custom       | `custom`       | `llama3.2` (Ollama by default) | `[openai]`   |
 
-Switching providers is a single line in the YAML:
+Switching providers is a single line in the YAML. See the [Provider cookbook](#provider-cookbook) below for a complete example per provider.
+
+## Provider cookbook
+
+All four providers share the same `assistant:` block — only the `provider` value, default model, and env var change. Pick the one that fits your deployment.
+
+### Anthropic (direct)
+
+```yaml
+assistant:
+  provider: anthropic
+  model: claude-sonnet-4-20250514
+  api_key: ${ANTHROPIC_API_KEY}
+  max_tokens: 1024
+```
+
+Install with `pip install melissa-sage[anthropic]`. Uses the official `anthropic` SDK.
+
+### OpenAI (direct)
 
 ```yaml
 assistant:
   provider: openai
   model: gpt-4o
   api_key: ${OPENAI_API_KEY}
+  max_tokens: 1024
 ```
+
+Install with `pip install melissa-sage[openai]`.
+
+### OpenRouter (access Claude / GPT / Gemini / Llama with one API key)
+
+```yaml
+assistant:
+  provider: openrouter
+  model: anthropic/claude-sonnet-4    # default — override with any OpenRouter model id
+  api_key: ${OPENROUTER_API_KEY}
+  max_tokens: 1024
+```
+
+Install with `pip install melissa-sage[openai]`. The OpenRouter provider piggybacks on the `openai` SDK.
+
+**The `api_base` is auto-set to `https://openrouter.ai/api/v1`** — you do not need to configure it. Only override if you proxy OpenRouter through a different gateway.
+
+You can swap the model to any OpenRouter-supported id:
+
+```yaml
+    model: openai/gpt-4o
+    model: google/gemini-2.5-pro
+    model: meta-llama/llama-4-maverick
+    model: openrouter/auto          # OpenRouter picks the best model server-side
+```
+
+### Self-hosted (Ollama, vLLM, LM Studio, etc.)
+
+```yaml
+assistant:
+  provider: custom
+  model: llama3.2
+  api_base: http://localhost:11434/v1   # Ollama's default
+  api_key: not-needed                   # most self-hosted servers don't check
+  max_tokens: 1024
+```
+
+Install with `pip install melissa-sage[openai]`. The default `api_base` is `http://localhost:11434/v1` (Ollama), and the default `api_key` is the literal string `"not-needed"` — both are overridable. Point `api_base` at your vLLM / LM Studio / TGI endpoint if you're running something else.
 
 ## Cache
 
@@ -258,19 +433,6 @@ complete        explain()            aexplain()
 stream          explain_stream()     aexplain_stream()
 ```
 
-## OpenRouter auto mode
-
-When using OpenRouter, the default model is `anthropic/claude-sonnet-4` for determinism — new installations get reproducible costs and responses. If you prefer OpenRouter to pick the best model automatically, opt into auto mode:
-
-```yaml
-assistant:
-  provider: openrouter
-  model: openrouter/auto          # opt-in: OpenRouter picks the best model
-  api_key: ${OPENROUTER_API_KEY}
-```
-
-You can also specify any other model explicitly: `openai/gpt-4o`, `google/gemini-2.5-pro`, `meta-llama/llama-4-maverick`, etc.
-
 ## Error handling and retries
 
 ```python
@@ -349,6 +511,9 @@ Features planned for future releases:
 - Template versioning to detect cache/template mismatches
 - Optional conversation history for multi-turn follow-ups
 - Configurable retry parameters from YAML
+- **Scoped env-var resolution**: apply `${VAR}` substitution only to specific config keys (`api_key`, `api_base`, `cache.url`, etc.) instead of the whole tree, eliminating the Jinja-template collision described in the [Config gotchas](#️-config-gotchas) section
+- **Full inline section definitions**: a single unified `section:` block format that carries template + examples + metadata without needing external files, for configs that fit on one screen
+- **`melissa-sage validate` CLI**: a command that loads a config file and reports all issues before the first LLM call
 
 ## License
 

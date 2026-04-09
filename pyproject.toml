@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "melissa-sage"
-version = "0.1.0"
+version = "0.1.1"
 description = "AI contextual assistant with few-shot learning and context injection. Provider-agnostic, framework-agnostic."
 readme = "README.md"
 license = "MIT"

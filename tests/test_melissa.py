@@ -249,6 +249,36 @@ def test_aexplain_stream_yields_text_and_done():
 # -----------------------------------------------------------------------------
 
 
+def test_from_config_raises_when_assistant_missing(tmp_path):
+    # A config without an `assistant:` block should raise ConfigError with a
+    # helpful message naming the missing key — not silently fall back to the
+    # AnthropicProvider default and fail later at request time.
+    from melissa_sage import ConfigError
+
+    path = tmp_path / "no_assistant.yaml"
+    path.write_text(
+        "cache:\n"
+        "  backend: memory\n"
+        "prompt:\n"
+        "  system: |\n"
+        "    You are helpful.\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        Melissa.from_config(str(path))
+    msg = str(excinfo.value)
+    assert "assistant:" in msg
+    assert "provider" in msg
+    assert "api_key" in msg
+
+
+def test_config_error_exported_from_package():
+    # ConfigError must be importable from the top-level package.
+    from melissa_sage import ConfigError
+
+    assert issubclass(ConfigError, Exception)
+
+
 def test_from_config_with_yaml(tmp_path, monkeypatch):
     import sys
     from unittest.mock import MagicMock

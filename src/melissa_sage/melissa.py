@@ -62,10 +62,24 @@ class Melissa:
     @classmethod
     def from_config(cls, path: str) -> "Melissa":
         """Load a YAML/TOML/JSON config file and register all sections."""
+        from . import ConfigError  # local import to avoid a circular import
+
         data = load_config_file(path)
 
         flat: dict = {}
         assistant = data.get("assistant") or {}
+        if not assistant:
+            raise ConfigError(
+                "No 'assistant:' block found in config file. The top-level key "
+                "must be named exactly 'assistant:' (this is hardcoded). "
+                "Add one with at least 'provider' and 'api_key'. Example:\n\n"
+                "  assistant:\n"
+                "    provider: anthropic\n"
+                "    model: claude-sonnet-4-20250514\n"
+                "    api_key: ${ANTHROPIC_API_KEY}\n\n"
+                "See the README 'Provider cookbook' section for openrouter, openai, "
+                "and custom (self-hosted) examples."
+            )
         for key in (
             "provider",
             "model",

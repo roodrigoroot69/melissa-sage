@@ -43,6 +43,27 @@ def test_resolve_env_vars_no_tokens():
     assert resolve_env_vars("plain string") == "plain string"
 
 
+def test_resolve_env_vars_escape_with_double_dollar(monkeypatch):
+    # $${VAR} should render as the literal string "${VAR}" — the escape
+    # prevents collision with Jinja templates that want a literal $ followed
+    # by a Jinja expression like `${{ price }}`.
+    monkeypatch.delenv("SHOULD_NOT_BE_READ", raising=False)
+    assert resolve_env_vars("$${SHOULD_NOT_BE_READ}") == "${SHOULD_NOT_BE_READ}"
+
+
+def test_resolve_env_vars_escape_coexists_with_real_env_var(monkeypatch):
+    # Real ${VAR} still resolves, and $${OTHER} stays literal in the same string.
+    monkeypatch.setenv("REAL_VAR", "real_value")
+    result = resolve_env_vars("real: ${REAL_VAR}, literal: $${OTHER}")
+    assert result == "real: real_value, literal: ${OTHER}"
+
+
+def test_resolve_env_vars_escape_for_jinja_template():
+    # The documented workaround: $${{ price }} renders as ${{ price }} so
+    # Jinja can later interpret it as a literal $ followed by a Jinja expr.
+    assert resolve_env_vars("Total: $${{ price }}") == "Total: ${{ price }}"
+
+
 # -----------------------------------------------------------------------------
 # load_examples
 # -----------------------------------------------------------------------------
@@ -192,6 +213,29 @@ def test_load_template_bad_extension_raises(tmp_path):
     path.write_text("whatever", encoding="utf-8")
     with pytest.raises(ValueError):
         load_template(str(path))
+
+
+def test_load_template_accepts_inline_dict():
+    # Since 0.1.1, load_template accepts {"content": "..."} directly.
+    fn = load_template({"content": "Hello {{ name }}"})
+    assert fn({"name": "Sofía"}) == "Hello Sofía"
+
+
+def test_load_template_dict_with_filters():
+    # The inline dict path goes through the same _build_jinja_fn, so custom
+    # filters like `money` work identically to file-based templates.
+    fn = load_template({"content": "Total: {{ amount | money }}"})
+    assert fn({"amount": 15800}) == "Total: $15,800"
+
+
+def test_load_template_error_message_lists_supported_forms():
+    with pytest.raises(ValueError) as excinfo:
+        load_template(12345)  # type: ignore[arg-type]
+    msg = str(excinfo.value)
+    # The error must guide the user to the supported forms.
+    assert "dict" in msg
+    assert "path" in msg.lower()
+    assert "inline" in msg.lower()
 
 
 def test_build_jinja_fn_missing_content_raises():
