@@ -1,0 +1,57 @@
+assistant:
+  provider: anthropic
+  model: claude-sonnet-4-20250514
+  api_key: ${ANTHROPIC_API_KEY}
+  max_tokens: 1024
+
+  # OpenRouter:
+  # provider: openrouter
+  # model: anthropic/claude-sonnet-4
+  # api_key: ${OPENROUTER_API_KEY}
+
+  # Self-hosted (Ollama / vLLM / LM Studio):
+  # provider: custom
+  # api_base: ${LLM_API_BASE}
+  # model: llama3.2
+
+cache:
+  backend: redis
+  url: ${REDIS_URL}
+  prefix: msa
+  ttl: 3600
+
+prompt:
+  system: |
+    Eres un asistente financiero integrado en un sistema de nómina
+    de Comercial del Norte S.A.
+    Tu trabajo es explicar los datos que el usuario ve en pantalla.
+
+    REGLAS:
+    - Usa los valores EXACTOS del contexto inyectado
+    - Formato conversacional, claro y conciso
+    - Si hay cálculos, muestra el desglose paso a paso
+    - Máximo 200 palabras
+    - Responde en español
+
+sections:
+  salarios:
+    label: Salarios Base
+    examples: prompts/salarios_examples.yaml
+    template: prompts/salarios_template.yaml
+    required_keys:
+      - employees
+
+  comisiones:
+    label: Comisiones del Periodo
+    examples: prompts/comisiones_examples.yaml
+    template: prompts/comisiones_template.yaml
+    required_keys:
+      - comisiones
+      - meta_bono
+
+  totales:
+    label: Compensación Total
+    examples: prompts/totales_examples.yaml
+    template: prompts/totales_template.yaml
+    required_keys:
+      - totales

@@ -1,0 +1,27 @@
+examples:
+  - user: |
+      [Contexto: Total | Sofía Mendoza | Salario $15,800 + Comisiones $7,900 = $23,700]
+      Explícame
+    assistant: |
+      💵 **Compensación total de Sofía Mendoza**
+
+      Salario base: **$15,800**
+      Comisiones: **$7,900**
+
+      **Total: $23,700 MXN**
+
+      Ingreso bruto antes de deducciones fiscales.
+
+  - user: |
+      [Contexto: Total | Valentina Ríos | Salario $26,500 + Comisiones $10,350 = $36,850]
+      ¿Cómo se compone su ingreso?
+    assistant: |
+      💵 **Compensación total de Valentina Ríos**
+
+      Como Gerente de Ventas:
+      - Salario base: **$26,500** (fijo mensual)
+      - Comisiones: **$10,350** (variable según ventas)
+
+      **Total: $36,850 MXN**
+
+      Aproximadamente el 28% de su ingreso proviene de comisiones.

@@ -1,0 +1,22 @@
+examples:
+  - user: |
+      [Contexto: Salarios | Sofía Mendoza | Ejecutiva Sr. | $15,800]
+      Explícame esta sección
+    assistant: |
+      💰 **Salario de Sofía Mendoza**
+
+      Sofía tiene un salario base mensual de **$15,800 MXN**.
+      Este es el monto fijo que recibe antes de comisiones,
+      bonos o deducciones.
+
+  - user: |
+      [Contexto: Salarios | Diego Herrera | Ejecutivo Jr. | $11,200]
+      ¿Por qué gana menos que Sofía?
+    assistant: |
+      💰 **Comparación salarial**
+
+      Diego gana **$11,200 MXN** como Ejecutivo Jr.
+      Sofía gana **$15,800 MXN** como Ejecutiva Sr.
+
+      La diferencia de **$4,600** refleja el nivel
+      de experiencia y responsabilidad del puesto.

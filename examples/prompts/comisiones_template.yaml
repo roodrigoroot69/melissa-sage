@@ -1,0 +1,24 @@
+content: |
+  [Contexto — Comisiones del Periodo: {{ periodo }}]
+
+  REGLAS DE CÁLCULO:
+  - Ejecutivos (Jr. y Sr.) tienen tasa del 5% sobre ventas
+  - Gerentes de Ventas tienen tasa del 3% sobre ventas
+  - Bono cuando ventas superan {{ meta_bono | money }}
+  - Fórmula: comisión = (ventas × tasa) + bono
+
+  DESGLOSE:
+  {% for c in comisiones %}
+  • {{ c.nombre }} ({{ c.puesto }}):
+    - Ventas: {{ c.ventas | money }}
+    - Tasa: {{ c.tasa | pct }} (por ser {{ c.puesto }})
+    - Cálculo: {{ c.ventas | money }} × {{ c.tasa | pct }} = {{ (c.ventas * c.tasa / 100) | money }}
+    {%- if c.bono > 0 %}
+    - Bono: {{ c.bono | money }} (superó meta)
+    {%- else %}
+    - Bono: $0 (no alcanzó meta de {{ meta_bono | money }})
+    {%- endif %}
+    - TOTAL: {{ c.total | money }}
+  {% endfor %}
+
+  Total general: {{ total_general | money }}

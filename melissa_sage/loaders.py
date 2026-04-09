@@ -1,0 +1,372 @@
+"""Auto-detecting loaders for config, few-shot examples, and Jinja2 templates.
+
+This module is the heart of melissa-sage's "bring your own format" design.
+It supports YAML/JSON/TOML config files, inline lists, file paths, URLs,
+and Jinja2 templates with 4 custom filters.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+logger = logging.getLogger("melissa_sage")
+
+_ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
+
+
+# -----------------------------------------------------------------------------
+# Environment variable resolution
+# -----------------------------------------------------------------------------
+
+
+def resolve_env_vars(value: str) -> str:
+    """Replace every ${VAR_NAME} in `value` with os.environ[VAR_NAME].
+
+    Raises EnvironmentError with a clear hint when a referenced variable is
+    not set.
+    """
+    if not isinstance(value, str):
+        return value
+
+    def _sub(match: re.Match) -> str:
+        var_name = match.group(1)
+        if var_name not in os.environ:
+            raise EnvironmentError(
+                f"Environment variable {var_name!r} not defined. "
+                f"Set it with: export {var_name}=value"
+            )
+        return os.environ[var_name]
+
+    return _ENV_VAR_RE.sub(_sub, value)
+
+
+def _resolve_env_vars_recursive(obj: Any) -> Any:
+    """Walk a nested dict/list and apply resolve_env_vars to every string."""
+    if isinstance(obj, str):
+        return resolve_env_vars(obj)
+    if isinstance(obj, dict):
+        return {k: _resolve_env_vars_recursive(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_resolve_env_vars_recursive(v) for v in obj]
+    return obj
+
+
+# -----------------------------------------------------------------------------
+# Example loading
+# -----------------------------------------------------------------------------
+
+
+def load_examples(source: Any, base_dir: str | None = None) -> list[dict]:
+    """Auto-detect the source type and return a list of {user, assistant} dicts.
+
+    Supported sources:
+      - None -> []
+      - list[dict] -> validated and returned
+      - str starting with http:// or https:// -> fetched as JSON
+      - str ending in .yaml/.yml -> YAML file (reads top-level `examples` key or list)
+      - str ending in .json -> JSON file
+      - str ending in .txt -> delimited format (see below)
+
+    The TXT format uses `---` as block separators, with `USER:` and `ASSISTANT:`
+    markers inside each block.
+    """
+    if source is None:
+        return []
+
+    if isinstance(source, list):
+        return _validate_examples(source)
+
+    if not isinstance(source, str):
+        raise TypeError(
+            f"load_examples: unsupported source type {type(source).__name__}. "
+            "Expected None, list[dict], or str."
+        )
+
+    if source.startswith("http://") or source.startswith("https://"):
+        raw = _fetch_url(source)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            import yaml
+
+            parsed = yaml.safe_load(raw)
+        return _examples_from_parsed(parsed)
+
+    path = _resolve_path(source, base_dir)
+    lower = path.suffix.lower()
+
+    if lower in (".yaml", ".yml"):
+        import yaml
+
+        with open(path, "r", encoding="utf-8") as f:
+            parsed = yaml.safe_load(f)
+        return _examples_from_parsed(parsed)
+
+    if lower == ".json":
+        with open(path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+        return _examples_from_parsed(parsed)
+
+    if lower == ".txt":
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        return _parse_txt_examples(raw)
+
+    raise ValueError(
+        f"load_examples: unsupported file extension {lower!r} for {source!r}. "
+        "Expected .yaml, .yml, .json, or .txt."
+    )
+
+
+def _examples_from_parsed(parsed: Any) -> list[dict]:
+    if isinstance(parsed, dict) and "examples" in parsed:
+        return _validate_examples(parsed["examples"])
+    if isinstance(parsed, list):
+        return _validate_examples(parsed)
+    raise ValueError(
+        "load_examples: expected a top-level list or a dict with an 'examples' key, "
+        f"got {type(parsed).__name__}."
+    )
+
+
+def _validate_examples(examples: list) -> list[dict]:
+    validated = []
+    for i, ex in enumerate(examples):
+        if not isinstance(ex, dict):
+            raise ValueError(
+                f"Example #{i} is not a dict (got {type(ex).__name__})."
+            )
+        if "user" not in ex:
+            raise ValueError(f"Example #{i} is missing required key 'user'.")
+        if "assistant" not in ex:
+            raise ValueError(f"Example #{i} is missing required key 'assistant'.")
+        validated.append(ex)
+    return validated
+
+
+def _parse_txt_examples(raw: str) -> list[dict]:
+    """Parse the delimited TXT format.
+
+    Format:
+        ---
+        USER:
+        <user text>
+
+        ASSISTANT:
+        <assistant text>
+        ---
+    """
+    blocks = [b.strip() for b in raw.split("---") if b.strip()]
+    examples = []
+    for block in blocks:
+        if "ASSISTANT:" not in block:
+            continue
+        user_part, assistant_part = block.split("ASSISTANT:", 1)
+        user_text = user_part.replace("USER:", "").strip()
+        assistant_text = assistant_part.strip()
+        if user_text and assistant_text:
+            examples.append({"user": user_text, "assistant": assistant_text})
+    return examples
+
+
+# -----------------------------------------------------------------------------
+# Template loading
+# -----------------------------------------------------------------------------
+
+
+def load_template(
+    source: Any, base_dir: str | None = None
+) -> Callable[[dict], str]:
+    """Auto-detect the source type and return a callable(data: dict) -> str.
+
+    Supported sources:
+      - None -> lambda returning json.dumps(data)
+      - callable -> returned as-is
+      - str starting with http:// or https:// -> fetched and compiled as Jinja2
+      - str containing '{{' with no known extension -> inline Jinja2 string
+      - str ending in .yaml/.yml -> YAML file with `content` key
+      - str ending in .json -> JSON file with `content` key
+    """
+    if source is None:
+        return lambda data: json.dumps(data, ensure_ascii=False, indent=2)
+
+    if callable(source):
+        return source
+
+    if not isinstance(source, str):
+        raise ValueError(
+            f"load_template: unsupported source type {type(source).__name__}."
+        )
+
+    if source.startswith("http://") or source.startswith("https://"):
+        raw = _fetch_url(source)
+        try:
+            template_def = json.loads(raw)
+        except json.JSONDecodeError:
+            import yaml
+
+            template_def = yaml.safe_load(raw)
+        return _build_jinja_fn(template_def)
+
+    # Inline Jinja2 string heuristic: has {{ and no file-like extension.
+    if "{{" in source and not any(
+        source.endswith(ext) for ext in (".yaml", ".yml", ".json")
+    ):
+        return _build_jinja_fn({"content": source})
+
+    path = _resolve_path(source, base_dir)
+    lower = path.suffix.lower()
+
+    if lower in (".yaml", ".yml"):
+        import yaml
+
+        with open(path, "r", encoding="utf-8") as f:
+            template_def = yaml.safe_load(f)
+        return _build_jinja_fn(template_def)
+
+    if lower == ".json":
+        with open(path, "r", encoding="utf-8") as f:
+            template_def = json.load(f)
+        return _build_jinja_fn(template_def)
+
+    raise ValueError(
+        f"load_template: unsupported file extension {lower!r} for {source!r}."
+    )
+
+
+def _build_jinja_fn(template_def: dict) -> Callable[[dict], str]:
+    """Compile a Jinja2 template from a dict with a 'content' key."""
+    from jinja2 import BaseLoader, Environment
+
+    if not isinstance(template_def, dict) or "content" not in template_def:
+        raise ValueError(
+            "Template definition must be a dict with a 'content' key."
+        )
+
+    env = Environment(
+        loader=BaseLoader(),
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=False,
+    )
+
+    # Custom filters for money/pct/num formatting.
+    def _money(value) -> str:
+        try:
+            return f"${float(value):,.0f}"
+        except (TypeError, ValueError):
+            return str(value)
+
+    def _money2(value) -> str:
+        try:
+            return f"${float(value):,.2f}"
+        except (TypeError, ValueError):
+            return str(value)
+
+    def _pct(value) -> str:
+        return f"{value}%"
+
+    def _num(value) -> str:
+        try:
+            return f"{float(value):,.0f}"
+        except (TypeError, ValueError):
+            return str(value)
+
+    env.filters["money"] = _money
+    env.filters["money2"] = _money2
+    env.filters["pct"] = _pct
+    env.filters["num"] = _num
+
+    content = template_def["content"]
+    compiled = env.from_string(content)
+
+    def render(data: dict) -> str:
+        try:
+            rendered = compiled.render(**data)
+        except Exception as exc:  # pragma: no cover - exercised via tests
+            logger.error(
+                "Template render failed: %s. Falling back to JSON dump.", exc
+            )
+            return (
+                f"[Template error: {exc}]\n"
+                f"Data: {json.dumps(data, ensure_ascii=False, default=str)}"
+            )
+        # Collapse runs of blank lines to a single blank line, and strip.
+        lines = rendered.splitlines()
+        cleaned: list[str] = []
+        previous_blank = False
+        for line in lines:
+            is_blank = not line.strip()
+            if is_blank and previous_blank:
+                continue
+            cleaned.append(line)
+            previous_blank = is_blank
+        return "\n".join(cleaned).strip()
+
+    return render
+
+
+# -----------------------------------------------------------------------------
+# Config file loading
+# -----------------------------------------------------------------------------
+
+
+def load_config_file(path: str) -> dict:
+    """Load a YAML/JSON/TOML config file and recursively resolve ${ENV_VAR}."""
+    resolved = Path(path).expanduser().resolve()
+    lower = resolved.suffix.lower()
+
+    if lower in (".yaml", ".yml"):
+        import yaml
+
+        with open(resolved, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    elif lower == ".json":
+        with open(resolved, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    elif lower == ".toml":
+        if sys.version_info >= (3, 11):
+            import tomllib
+
+            with open(resolved, "rb") as f:
+                data = tomllib.load(f)
+        else:  # pragma: no cover - Python 3.10 fallback
+            import tomli
+
+            with open(resolved, "rb") as f:
+                data = tomli.load(f)
+    else:
+        raise ValueError(
+            f"load_config_file: unsupported extension {lower!r} for {path!r}."
+        )
+
+    data = _resolve_env_vars_recursive(data)
+    if isinstance(data, dict):
+        data["_base_dir"] = str(resolved.parent)
+    return data
+
+
+# -----------------------------------------------------------------------------
+# Helpers
+# -----------------------------------------------------------------------------
+
+
+def _resolve_path(source: str, base_dir: str | None) -> Path:
+    p = Path(source)
+    if not p.is_absolute() and base_dir:
+        p = Path(base_dir) / p
+    return p.expanduser()
+
+
+def _fetch_url(url: str) -> str:
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        return response.read().decode("utf-8")

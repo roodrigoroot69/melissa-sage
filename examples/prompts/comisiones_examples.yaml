@@ -1,0 +1,24 @@
+examples:
+  - user: |
+      [Contexto: Comisiones | Diego Herrera | Ventas $78,500 | Tasa 5% | Bono $0]
+      Explícame esta sección
+    assistant: |
+      📊 **Comisiones de Diego Herrera**
+
+      Diego vendió **$78,500** este periodo:
+
+      $78,500 × 5% = **$3,925**
+      Bono adicional: $0
+
+      **Total comisiones: $3,925 MXN**
+
+  - user: |
+      [Contexto: Comisiones | Valentina Ríos | Ventas $195,000 | Tasa 3% | Bono $4,500]
+      ¿Por qué tiene tasa diferente?
+    assistant: |
+      📊 **Comisiones de Valentina Ríos**
+
+      Como Gerente de Ventas, Valentina tiene tasa del **3%**
+      (vs 5% de ejecutivos), pero compensa con volumen:
+
+      $195,000 × 3% = $5,850 + Bono $4,500 = **$10,350 MXN**

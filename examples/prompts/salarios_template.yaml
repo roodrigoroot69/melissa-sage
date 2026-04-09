@@ -1,0 +1,22 @@
+content: |
+  [Contexto — Salarios Base — Periodo: {{ periodo }}]
+
+  POLÍTICA SALARIAL:
+  - Salarios brutos mensuales en {{ moneda | default("MXN") }}
+  - Antes de deducciones de ISR e IMSS
+  - Pago quincenal (monto mostrado es total mensual)
+
+  EMPLEADOS:
+  {% for e in employees %}
+  • {{ e.nombre }} ({{ e.puesto }}):
+    - Salario base: {{ e.salario | money }} {{ moneda | default("MXN") }}
+    {%- if e.antiguedad %}
+    - Antigüedad: {{ e.antiguedad }}
+    {%- endif %}
+  {% endfor %}
+
+  {% if total_nomina %}
+  RESUMEN:
+  - Total nómina base: {{ total_nomina | money }}
+  - Empleados: {{ employees | length }}
+  {% endif %}

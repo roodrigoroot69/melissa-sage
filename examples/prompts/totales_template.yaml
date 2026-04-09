@@ -1,0 +1,22 @@
+content: |
+  [Contexto — Compensación Total — Periodo: {{ periodo }}]
+
+  COMPOSICIÓN DEL INGRESO:
+  - Salario base: monto fijo mensual según puesto y nivel
+  - Comisiones: variable según ventas del periodo (tasa × ventas + bono)
+  - Total = salario base + comisiones
+  - Todos los montos son brutos (antes de ISR e IMSS)
+
+  DESGLOSE POR EMPLEADO:
+  {% for t in totales %}
+  • {{ t.nombre }} ({{ t.puesto }}):
+    - Salario base: {{ t.salario | money }}
+    - Comisiones: {{ t.comisiones | money }}
+    - Proporción variable: {{ "{:.0f}".format(t.comisiones / t.total * 100) }}% de su ingreso
+    - TOTAL: {{ t.total | money }}
+  {% endfor %}
+
+  RESUMEN GENERAL:
+  - Total nómina: {{ total_nomina | money }}
+  - Empleados: {{ totales | length }}
+  - Ingreso promedio: {{ (total_nomina / totales | length) | money }}
