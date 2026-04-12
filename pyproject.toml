@@ -36,6 +36,11 @@ openai = ["openai>=1.0"]
 redis = ["redis>=5.0"]
 all = ["anthropic>=0.30", "openai>=1.0", "redis>=5.0"]
 dev = ["pytest>=8.0", "pytest-cov", "ruff"]
+docs = [
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.24",
+    "pymdown-extensions>=10.0",
+]
 
 [project.urls]
 Repository = "https://github.com/roodrigoroot69/melissa-sage"

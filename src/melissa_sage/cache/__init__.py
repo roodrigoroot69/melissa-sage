@@ -14,17 +14,29 @@ BACKEND_MAP: dict[str, type[BaseCache]] = {
     "memory": MemoryCache,
     "redis": RedisCache,
 }
+"""Mapping of cache backend names to their implementation classes.
+
+Used by `create_cache()` to instantiate a backend by name. Extend at
+runtime with `register_cache_backend()`.
+"""
 
 
-def create_cache(backend: str = "memory", **kwargs) -> BaseCache:
+def create_cache(backend: str = "memory", **kwargs: object) -> BaseCache:
     """Instantiate a cache backend by name.
 
     Args:
-        backend: one of the keys in BACKEND_MAP (e.g. "memory", "redis")
-        **kwargs: forwarded to the backend constructor
+        backend: One of the keys in `BACKEND_MAP` (e.g. `"memory"`,
+            `"redis"`, or any name added via `register_cache_backend`).
+        **kwargs: Forwarded to the backend constructor. Keys unsupported
+            by the chosen backend (e.g. `url` for `MemoryCache`) are
+            silently dropped.
+
+    Returns:
+        An instance of the backend class.
 
     Raises:
-        ValueError: when the backend name is unknown
+        ValueError: When the backend name is not in `BACKEND_MAP`. The
+            error message lists the currently registered backend names.
     """
     if backend not in BACKEND_MAP:
         known = sorted(BACKEND_MAP.keys())
@@ -37,7 +49,13 @@ def create_cache(backend: str = "memory", **kwargs) -> BaseCache:
 
 
 def register_cache_backend(name: str, cls: type[BaseCache]) -> None:
-    """Register a third-party cache backend so create_cache can find it."""
+    """Register a third-party cache backend so `create_cache` can find it.
+
+    Args:
+        name: The name to register the backend under. Passing this name
+            to `create_cache()` will instantiate `cls`.
+        cls: A subclass of `BaseCache`.
+    """
     BACKEND_MAP[name] = cls
 
 

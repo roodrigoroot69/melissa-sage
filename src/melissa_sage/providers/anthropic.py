@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import AsyncIterator, Iterator
 
 from . import BaseProvider, ProviderError
 from .retry import with_retries
@@ -60,9 +61,37 @@ def _extract_usage(response) -> dict:
 
 
 class AnthropicProvider(BaseProvider):
-    """Provider backed by the Anthropic Claude API."""
+    """Provider backed by the Anthropic Claude API.
 
-    def __init__(self, **kwargs) -> None:
+    Uses the official `anthropic` SDK lazily — the package is only
+    imported when a method is actually called. If `anthropic` is not
+    installed, the first call raises `ProviderError` with a
+    `pip install anthropic` hint.
+
+    Reads `ANTHROPIC_API_KEY` from the environment when `api_key` is not
+    supplied. Defaults `model` to `"claude-sonnet-4-20250514"`.
+
+    Example:
+        ```python
+        from melissa_sage.providers.anthropic import AnthropicProvider
+
+        provider = AnthropicProvider(api_key="sk-ant-...")
+        result = provider.complete("You are helpful.", [
+            {"role": "user", "content": "Hi"},
+        ])
+        print(result["text"])
+        ```
+    """
+
+    def __init__(self, **kwargs: object) -> None:
+        """Initialize the Anthropic provider.
+
+        Args:
+            **kwargs: Forwarded to `BaseProvider.__init__`. `api_key` and
+                `model` both fall back to sensible defaults
+                (`ANTHROPIC_API_KEY` env var and `claude-sonnet-4-20250514`)
+                when not supplied.
+        """
         super().__init__(**kwargs)
         self.api_key = self.api_key or os.environ.get("ANTHROPIC_API_KEY")
         self.model = self.model or "claude-sonnet-4-20250514"
@@ -74,6 +103,23 @@ class AnthropicProvider(BaseProvider):
         messages: list[dict],
         max_tokens: int = 1024,
     ) -> dict:
+        """Send a completion request to the Anthropic API.
+
+        Decorated with `@with_retries()`, so transient failures (429, 5xx)
+        are retried with exponential backoff up to 3 times.
+
+        Args:
+            system_prompt: System prompt string.
+            messages: List of `{"role", "content"}` dicts.
+            max_tokens: Maximum tokens to generate.
+
+        Returns:
+            `{"text": str, "usage": {"input_tokens": int, "output_tokens": int}}`.
+
+        Raises:
+            ProviderError: When the SDK is missing, or the API returns an
+                error. `retryable=True` for 429/5xx, `False` otherwise.
+        """
         anthropic = _import_anthropic()
         client = anthropic.Anthropic(api_key=self.api_key)
         try:
@@ -103,6 +149,22 @@ class AnthropicProvider(BaseProvider):
         messages: list[dict],
         max_tokens: int = 1024,
     ) -> dict:
+        """Async version of `complete()`, using `AsyncAnthropic`.
+
+        Decorated with `@with_retries()` — same retry semantics as
+        `complete()`.
+
+        Args:
+            system_prompt: System prompt string.
+            messages: List of `{"role", "content"}` dicts.
+            max_tokens: Maximum tokens to generate.
+
+        Returns:
+            `{"text": str, "usage": {...}}`.
+
+        Raises:
+            ProviderError: When the SDK is missing or the API errors.
+        """
         anthropic = _import_anthropic()
         client = anthropic.AsyncAnthropic(api_key=self.api_key)
         try:
@@ -130,7 +192,24 @@ class AnthropicProvider(BaseProvider):
         system_prompt: str,
         messages: list[dict],
         max_tokens: int = 1024,
-    ):
+    ) -> Iterator[dict]:
+        """Yield partial completion chunks from the Anthropic API.
+
+        Not decorated with retries — a partial stream cannot be resumed.
+
+        Args:
+            system_prompt: System prompt string.
+            messages: List of `{"role", "content"}` dicts.
+            max_tokens: Maximum tokens to generate.
+
+        Yields:
+            dict: Each chunk is either `{"type": "text", "content": str}`
+                for a text delta or `{"type": "done", "usage": dict}` for
+                the final usage summary.
+
+        Raises:
+            ProviderError: When the stream cannot be established.
+        """
         anthropic = _import_anthropic()
         client = anthropic.Anthropic(api_key=self.api_key)
         try:
@@ -158,7 +237,21 @@ class AnthropicProvider(BaseProvider):
         system_prompt: str,
         messages: list[dict],
         max_tokens: int = 1024,
-    ):
+    ) -> AsyncIterator[dict]:
+        """Async generator version of `stream()`, using `AsyncAnthropic`.
+
+        Args:
+            system_prompt: System prompt string.
+            messages: List of `{"role", "content"}` dicts.
+            max_tokens: Maximum tokens to generate.
+
+        Yields:
+            dict: Same shape as `stream()` — text deltas followed by a
+                final `done` item with `usage`.
+
+        Raises:
+            ProviderError: When the stream cannot be established.
+        """
         anthropic = _import_anthropic()
         client = anthropic.AsyncAnthropic(api_key=self.api_key)
         try:

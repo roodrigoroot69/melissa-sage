@@ -8,6 +8,7 @@ for natural-language explanations (sync, async, streaming, async streaming).
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator, Iterator
 
 from .cache import BACKEND_MAP, BaseCache, create_cache, register_cache_backend
 from .config import Config
@@ -25,11 +26,60 @@ logger = logging.getLogger("melissa_sage")
 
 
 class Melissa:
-    """The main class: register sections, cache data, call explain()."""
+    """Main user-facing class: register sections, cache data, call explain().
 
-    # ------------------------------------------------------------- construction
+    `Melissa` composes a `SectionRegistry`, a `BaseCache`, a
+    `BaseProvider`, and a `PromptBuilder` into a small API surface. Users
+    register sections (what to explain), cache data (the real values for
+    each section), and then call `explain()` (or `aexplain()`,
+    `explain_stream()`, `aexplain_stream()`) to get a natural-language
+    explanation that includes the real data.
 
-    def __init__(self, config: dict | None = None, **kwargs) -> None:
+    The class accepts either a config dict (via `Melissa({...})`),
+    keyword arguments (via `Melissa(provider="anthropic", ...)`), or a
+    YAML/TOML/JSON config file (via `Melissa.from_config("path.yaml")`).
+
+    Example:
+        ```python
+        from melissa_sage import Melissa
+
+        melissa = Melissa.from_config("melissa_sage.yaml")
+        melissa.cache_data(
+            "salarios",
+            {"employees": [{"name": "Sofía", "salary": 15800}]},
+            context_key="tenant_1",
+        )
+        result = melissa.explain("salarios", context_key="tenant_1")
+        print(result["reply"])
+        ```
+    """
+
+    def __init__(self, config: dict | None = None, **kwargs: object) -> None:
+        """Build a Melissa instance.
+
+        The `config` dict and `kwargs` are merged (with `kwargs` taking
+        precedence) and fed to `Config`. A pre-built cache or provider
+        instance can be injected via the `cache` and `provider_instance`
+        keys to bypass the factory — useful for tests.
+
+        Args:
+            config: Optional dict of config overrides. Any keys missing
+                from this dict fall back to `melissa_sage.config.DEFAULTS`.
+            **kwargs: Same as `config`, but passed as keyword arguments.
+                Merged over `config`.
+
+        Example:
+            ```python
+            # Via config dict:
+            Melissa({"provider": "openai", "model": "gpt-4o"})
+
+            # Via kwargs:
+            Melissa(provider="openai", model="gpt-4o")
+
+            # With a pre-built provider (e.g. for tests):
+            Melissa(provider_instance=MockProvider(), cache=MemoryCache())
+            ```
+        """
         merged = {**(config or {}), **kwargs}
         self._config = Config(merged)
         self._registry = SectionRegistry()
@@ -61,7 +111,30 @@ class Melissa:
 
     @classmethod
     def from_config(cls, path: str) -> "Melissa":
-        """Load a YAML/TOML/JSON config file and register all sections."""
+        """Build a `Melissa` from a YAML / TOML / JSON config file.
+
+        The config file is loaded, `${VAR}` substitutions are resolved,
+        and the `[assistant]`, `[cache]`, `[prompt]`, and `[sections.*]`
+        blocks are flattened into kwargs for the constructor. Every
+        section declared under `[sections.*]` is registered via
+        `register()`.
+
+        Args:
+            path: Filesystem path to the config file. Supported
+                extensions: `.yaml`, `.yml`, `.json`, `.toml`.
+
+        Returns:
+            A fully configured `Melissa` instance.
+
+        Raises:
+            ConfigError: When the config file has no `assistant:`
+                top-level key. The top-level key must be named exactly
+                `assistant:` — this is hardcoded.
+            EnvironmentError: When a `${VAR}` in the config references
+                an unset environment variable.
+            FileNotFoundError: When `path` does not exist.
+            ValueError: When the file extension is unsupported.
+        """
         from . import ConfigError  # local import to avoid a circular import
 
         data = load_config_file(path)
@@ -126,11 +199,29 @@ class Melissa:
         self,
         section_id: str,
         label: str = "",
-        examples=None,
-        template=None,
+        examples: object = None,
+        template: object = None,
         required_keys: list[str] | None = None,
         system_prompt_override: str | None = None,
     ) -> None:
+        """Register a section with the internal registry.
+
+        Runs `examples` and `template` through `load_examples` and
+        `load_template` so both accept the full range of supported
+        source types (file paths, inline lists, inline dicts, etc.).
+
+        Args:
+            section_id: Unique identifier for the section.
+            label: Human-readable label shown in the context message.
+            examples: Few-shot examples. Accepts any form supported by
+                `load_examples` (list of dicts, file path, URL, etc.).
+            template: Template source. Accepts any form supported by
+                `load_template` (callable, string path, inline Jinja
+                string, dict with `content` key).
+            required_keys: Optional list of keys that cached data must
+                contain. `cache_data` validates against this list.
+            system_prompt_override: Optional per-section system prompt.
+        """
         resolved_examples = load_examples(examples, base_dir=self._base_dir)
         resolved_template = load_template(template, base_dir=self._base_dir)
         self._registry.register(
@@ -143,6 +234,11 @@ class Melissa:
         )
 
     def list_sections(self) -> list[dict]:
+        """Return every registered section's id and label.
+
+        Returns:
+            A list of dicts `[{"id": str, "label": str}, ...]`.
+        """
         return self._registry.list_sections()
 
     # -------------------------------------------------------------------- cache API
@@ -154,6 +250,27 @@ class Melissa:
         context_key: str = "default",
         ttl: int | None = None,
     ) -> None:
+        """Cache the real data for a section.
+
+        If the section declared `required_keys`, this method validates
+        that every required key is present in `data` before writing to
+        the cache. Missing keys produce a clear `ValueError` at cache
+        time, long before the template would fail at `explain()` time.
+
+        Args:
+            section_id: Section identifier.
+            data: Data dict that the section template will render.
+            context_key: Cache scope (tenant, user, session, etc.).
+                Defaults to `"default"`.
+            ttl: Time-to-live in seconds. When `None`, `cache_ttl` from
+                the config is used.
+
+        Raises:
+            KeyError: When `section_id` is not registered.
+            ValueError: When the section has `required_keys` and one or
+                more of them are missing from `data`. The error message
+                lists the missing keys.
+        """
         section = self._registry.get_or_raise(section_id)
         if section.required_keys:
             missing = [k for k in section.required_keys if k not in data]
@@ -172,9 +289,25 @@ class Melissa:
     def get_cached_data(
         self, section_id: str, context_key: str = "default"
     ) -> dict | None:
+        """Read cached data for a section.
+
+        Args:
+            section_id: Section identifier.
+            context_key: Cache scope (tenant, user, session, etc.).
+
+        Returns:
+            The cached dict, or `None` if nothing is cached for the
+            `(context_key, section_id)` pair.
+        """
         return self._cache.get_context(context_key, section_id)
 
     def invalidate(self, section_id: str, context_key: str = "default") -> None:
+        """Delete cached data for a section.
+
+        Args:
+            section_id: Section identifier.
+            context_key: Cache scope (tenant, user, session, etc.).
+        """
         self._cache.delete_context(context_key, section_id)
 
     # --------------------------------------------------------------- explain
@@ -214,6 +347,37 @@ class Melissa:
         context_key: str = "default",
         question: str | None = None,
     ) -> dict:
+        """Generate a natural-language explanation for a section.
+
+        The flow is: look up the section, build the prompt (system +
+        few-shot examples + rendered context + question), call the
+        provider, and return a structured result dict including token
+        usage.
+
+        Args:
+            section_id: Section identifier previously registered with
+                `register()`.
+            context_key: Cache scope (tenant, user, session, etc.).
+                Used to locate the cached data.
+            question: Optional user question appended to the context.
+                When `None`, the model is asked to explain the section
+                generally.
+
+        Returns:
+            A dict with keys:
+
+            - `reply` (str): The model's generated text.
+            - `section_id` (str): Echoed from the argument.
+            - `section_label` (str): From the registered `SectionConfig`.
+            - `provider` (str): `repr(self._provider)`.
+            - `cached` (bool): Whether the cache had data for this call.
+            - `usage` (dict): `{"input_tokens": int, "output_tokens": int}`.
+
+        Raises:
+            KeyError: When `section_id` is not registered.
+            ProviderError: When the LLM call fails after retries. Catch
+                and inspect `e.retryable` to decide how to handle it.
+        """
         section = self._registry.get_or_raise(section_id)
         builder = PromptBuilder(
             section_id=section_id,
@@ -252,6 +416,25 @@ class Melissa:
         context_key: str = "default",
         question: str | None = None,
     ) -> dict:
+        """Async version of `explain()`.
+
+        Same arguments, same return shape, same error contract. Uses
+        the provider's `acomplete()` under the hood. Use this in async
+        web frameworks (FastAPI, Starlette, async Django handlers) to
+        avoid blocking the event loop.
+
+        Args:
+            section_id: Section identifier.
+            context_key: Cache scope.
+            question: Optional user question.
+
+        Returns:
+            Same dict shape as `explain()`.
+
+        Raises:
+            KeyError: When `section_id` is not registered.
+            ProviderError: When the async LLM call fails after retries.
+        """
         section = self._registry.get_or_raise(section_id)
         builder = PromptBuilder(
             section_id=section_id,
@@ -289,7 +472,27 @@ class Melissa:
         section_id: str,
         context_key: str = "default",
         question: str | None = None,
-    ):
+    ) -> Iterator[dict]:
+        """Stream an explanation as it is generated (sync generator).
+
+        Delegates to the provider's `stream()` method and re-yields
+        every chunk unchanged. Use for progressive rendering in CLIs
+        and scripts.
+
+        Args:
+            section_id: Section identifier.
+            context_key: Cache scope.
+            question: Optional user question.
+
+        Yields:
+            dict: Each chunk is either `{"type": "text", "content": str}`
+                for text deltas or a single final
+                `{"type": "done", "usage": dict}` item.
+
+        Raises:
+            KeyError: When `section_id` is not registered.
+            ProviderError: When the stream cannot be established.
+        """
         self._registry.get_or_raise(section_id)
         builder = PromptBuilder(
             section_id=section_id,
@@ -310,7 +513,33 @@ class Melissa:
         section_id: str,
         context_key: str = "default",
         question: str | None = None,
-    ):
+    ) -> AsyncIterator[dict]:
+        """Stream an explanation asynchronously (async generator).
+
+        Delegates to the provider's `astream()` method and re-yields
+        every chunk unchanged. Use for progressive rendering in async
+        web frameworks like FastAPI.
+
+        Args:
+            section_id: Section identifier.
+            context_key: Cache scope.
+            question: Optional user question.
+
+        Yields:
+            dict: Same shape as `explain_stream()` — text deltas
+                followed by a final `done` item with `usage`.
+
+        Raises:
+            KeyError: When `section_id` is not registered.
+            ProviderError: When the stream cannot be established.
+
+        Example:
+            ```python
+            async for chunk in melissa.aexplain_stream("salarios", context_key="t1"):
+                if chunk["type"] == "text":
+                    await response.write(chunk["content"])
+            ```
+        """
         self._registry.get_or_raise(section_id)
         builder = PromptBuilder(
             section_id=section_id,
@@ -330,26 +559,45 @@ class Melissa:
 
     @property
     def registry(self) -> SectionRegistry:
+        """The internal `SectionRegistry` instance."""
         return self._registry
 
     @property
     def cache(self) -> BaseCache:
+        """The cache backend used for `cache_data()` and friends."""
         return self._cache
 
     @property
     def provider(self) -> BaseProvider:
+        """The LLM provider used for `explain()` and friends."""
         return self._provider
 
     @property
     def config(self) -> Config:
+        """The merged `Config` instance."""
         return self._config
-
-    # ----------------------------------------------------------- static extension
 
     @staticmethod
     def register_cache_backend(name: str, cls: type[BaseCache]) -> None:
+        """Register a third-party cache backend globally.
+
+        Delegates to `melissa_sage.cache.register_cache_backend`.
+
+        Args:
+            name: Name to register under.
+            cls: Subclass of `BaseCache`.
+        """
         register_cache_backend(name, cls)
 
     @staticmethod
     def register_provider(name: str, dotted_path: str) -> None:
+        """Register a third-party provider globally.
+
+        Delegates to `melissa_sage.providers.register_provider`.
+
+        Args:
+            name: Name to register under.
+            dotted_path: Dotted import path to a `BaseProvider` subclass,
+                e.g. `"my_pkg.providers.MyProvider"`.
+        """
         register_provider(name, dotted_path)

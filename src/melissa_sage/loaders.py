@@ -31,15 +31,31 @@ _ESCAPE_SENTINEL = "\x00MELISSA_SAGE_ESCAPED_DOLLAR_BRACE\x00"
 
 
 def resolve_env_vars(value: str) -> str:
-    """Replace every ${VAR_NAME} in `value` with os.environ[VAR_NAME].
+    """Substitute `${VAR_NAME}` tokens in a string with environment values.
 
-    Since 0.1.1, the sequence ``$${`` is an escape for a literal ``${``. This
-    lets Jinja templates that need to emit a literal dollar sign followed by a
-    Jinja expression (e.g. ``$${{ price }}``) coexist with the env-var resolver
-    without collision.
+    Since 0.1.1, the sequence `$${` is an escape for a literal `${`. This
+    lets Jinja templates that need to emit a literal dollar sign followed
+    by a Jinja expression (e.g. `$${{ price }}`) coexist with the env-var
+    resolver without collision.
 
-    Raises EnvironmentError with a clear hint when a referenced variable is
-    not set.
+    Args:
+        value: The string to process. Non-string values are returned as-is.
+
+    Returns:
+        The input string with every `${VAR}` replaced by `os.environ["VAR"]`
+        and every `$${` unescaped to `${`.
+
+    Raises:
+        EnvironmentError: When a referenced variable is not set. The error
+            message names the variable and hints at the `export` command.
+
+    Example:
+        >>> import os
+        >>> os.environ["API_KEY"] = "sk-xxx"
+        >>> resolve_env_vars("Bearer ${API_KEY}")
+        'Bearer sk-xxx'
+        >>> resolve_env_vars("Literal $${FOO}")
+        'Literal ${FOO}'
     """
     if not isinstance(value, str):
         return value
@@ -80,18 +96,35 @@ def _resolve_env_vars_recursive(obj: Any) -> Any:
 
 
 def load_examples(source: Any, base_dir: str | None = None) -> list[dict]:
-    """Auto-detect the source type and return a list of {user, assistant} dicts.
+    """Auto-detect the source type and return a list of few-shot examples.
 
-    Supported sources:
-      - None -> []
-      - list[dict] -> validated and returned
-      - str starting with http:// or https:// -> fetched as JSON
-      - str ending in .yaml/.yml -> YAML file (reads top-level `examples` key or list)
-      - str ending in .json -> JSON file
-      - str ending in .txt -> delimited format (see below)
+    The loader dispatches based on the type of `source`:
 
-    The TXT format uses `---` as block separators, with `USER:` and `ASSISTANT:`
-    markers inside each block.
+    | `source` value                     | Behavior                                  |
+    |------------------------------------|-------------------------------------------|
+    | `None`                             | Returns `[]`                              |
+    | `list[dict]`                       | Validated and returned as-is              |
+    | `str` `http(s)://...`              | Fetched, parsed as JSON or YAML           |
+    | `str` `.yaml` / `.yml`             | Read from disk, looks for `examples:` key |
+    | `str` `.json`                      | Read from disk, looks for `examples:` key |
+    | `str` `.txt`                       | Read as delimited format (see below)      |
+
+    The TXT format uses `---` as block separators, with `USER:` and
+    `ASSISTANT:` markers inside each block.
+
+    Args:
+        source: The input to interpret — see the table above.
+        base_dir: Optional directory to resolve relative file paths against.
+            Typically the directory of the main config file, set by
+            `load_config_file`.
+
+    Returns:
+        A list of `{"user": str, "assistant": str}` dicts.
+
+    Raises:
+        TypeError: When `source` is not `None`, a list, or a string.
+        ValueError: When a loaded example is missing the `user` or
+            `assistant` key, or when a file path has an unsupported extension.
     """
     if source is None:
         return []
@@ -200,16 +233,43 @@ def _parse_txt_examples(raw: str) -> list[dict]:
 def load_template(
     source: Any, base_dir: str | None = None
 ) -> Callable[[dict], str]:
-    """Auto-detect the source type and return a callable(data: dict) -> str.
+    """Auto-detect the source type and return a template render function.
 
-    Supported sources:
-      - None -> lambda returning json.dumps(data)
-      - callable -> returned as-is
-      - dict with a 'content' key -> inline Jinja2 template (since 0.1.1)
-      - str starting with http:// or https:// -> fetched and compiled as Jinja2
-      - str containing '{{' with no known extension -> inline Jinja2 string
-      - str ending in .yaml/.yml -> YAML file with `content` key
-      - str ending in .json -> JSON file with `content` key
+    The returned callable takes a data dict and produces a context string
+    suitable for injecting into a prompt. Dispatches based on `source`:
+
+    | `source` value                                   | Behavior                          |
+    |--------------------------------------------------|-----------------------------------|
+    | `None`                                           | Falls back to `json.dumps(data)`  |
+    | `callable`                                       | Returned unchanged                |
+    | `dict` with `content` key (since 0.1.1)          | Compiled as inline Jinja2         |
+    | `str` `http(s)://...`                            | Fetched and compiled as Jinja2    |
+    | `str` containing `{{` with no known extension    | Compiled as inline Jinja2         |
+    | `str` `.yaml` / `.yml`                           | Loaded from disk, uses `content:` |
+    | `str` `.json`                                    | Loaded from disk, uses `content:` |
+
+    Compiled templates have four custom Jinja2 filters registered:
+    `money`, `money2`, `pct`, and `num`.
+
+    Args:
+        source: The input to interpret — see the table above.
+        base_dir: Optional directory for resolving relative file paths.
+
+    Returns:
+        A callable `(data: dict) -> str` that renders the template with the
+        given data. Template render errors are logged and wrapped in a
+        fallback string rather than raised, so `explain()` never fails due
+        to a template bug.
+
+    Raises:
+        ValueError: When `source` is a dict without a `content` key, or a
+            string with an unsupported file extension, or has an otherwise
+            unrecognized shape.
+
+    Example:
+        >>> fn = load_template({"content": "Hello {{ name }}"})
+        >>> fn({"name": "Sofía"})
+        'Hello Sofía'
     """
     if source is None:
         return lambda data: json.dumps(data, ensure_ascii=False, indent=2)
@@ -345,7 +405,28 @@ def _build_jinja_fn(template_def: dict) -> Callable[[dict], str]:
 
 
 def load_config_file(path: str) -> dict:
-    """Load a YAML/JSON/TOML config file and recursively resolve ${ENV_VAR}."""
+    """Load a melissa-sage YAML/JSON/TOML config file.
+
+    The loader recursively resolves `${ENV_VAR}` substitutions in every
+    string value of the loaded structure, and injects a `_base_dir` key
+    so subsequent relative path resolution (e.g. for
+    `template: prompts/foo.yaml`) works correctly.
+
+    Args:
+        path: Filesystem path to the config file. Supported extensions:
+            `.yaml`, `.yml`, `.json`, `.toml`.
+
+    Returns:
+        A dict representing the parsed config, with environment variables
+        resolved and a `_base_dir` key pointing at the parent directory
+        of the config file.
+
+    Raises:
+        ValueError: When the file extension is not supported.
+        EnvironmentError: When a `${VAR}` in the config references an
+            unset environment variable.
+        FileNotFoundError: When `path` does not exist.
+    """
     resolved = Path(path).expanduser().resolve()
     lower = resolved.suffix.lower()
 
